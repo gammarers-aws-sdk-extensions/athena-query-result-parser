@@ -148,7 +148,7 @@ export type RowToTypedObjectOptions = RowToObjectOptions & {
    *
    * Default: `'UTC'`. `timestamp with time zone` uses the suffix on the cell.
    * `YYYY-MM-DD HH:mm:ss.SSS` is that zone's wall clock, not the host zone.
-   * An unusable name throws {@link AthenaQueryResultParserArgumentError}.
+   * An unusable name throws {@link ./core/errors.AthenaQueryResultParserArgumentError}.
    */
   timeZone?: string;
   /**
@@ -483,7 +483,7 @@ export type ParseResultSetTypedOptions = ParseResultSetOptions & {
    * IANA time zone for a `timestamp` that has no zone suffix.
    *
    * Default: `'UTC'`. `timestamp with time zone` uses the suffix on the cell.
-   * An unusable name throws {@link AthenaQueryResultParserArgumentError}.
+   * An unusable name throws {@link ./core/errors.AthenaQueryResultParserArgumentError}.
    */
   timeZone?: string;
   /**
@@ -640,9 +640,9 @@ export class AthenaQueryResultParser {
    * @returns A {@link TypedParsedRow} keyed by header name.
    * @throws {@link AthenaQueryResultParserColumnCountMismatchError} When `columnCountMismatchBehavior` is `'throw'` and
    * `row.Data.length` does not equal `headers.length`.
-   * @throws {@link AthenaQueryResultParserUnparseableValueError} When `unparseableValueBehavior` is `'throw'` and a cell
+   * @throws {@link ./core/errors.AthenaQueryResultParserUnparseableValueError} When `unparseableValueBehavior` is `'throw'` and a cell
    * does not match its column type.
-   * @throws {@link AthenaQueryResultParserArgumentError} When `timeZone` or `dateValue` is unusable.
+   * @throws {@link ./core/errors.AthenaQueryResultParserArgumentError} When `timeZone` or `dateValue` is unusable.
    */
   static rowToTypedObject(
     row: Row,
@@ -1688,7 +1688,7 @@ export class AthenaQueryResultParser {
    * @param options - Same options as {@link parseResultSet} (including
    * `columnCountMismatchBehavior`, `unavailableResultBehavior`, and `maxRows`).
    * @returns Mapped values with skipped rows removed.
-   * @throws {@link AthenaQueryResultParserError} When underlying parsing throws (for example, duplicate column
+   * @throws {@link ./core/errors.AthenaQueryResultParserError} When underlying parsing throws (for example, duplicate column
    * names, column-count mismatch in `'throw'` mode, `unavailableResultBehavior:
    * 'throw'`, or `maxRowsExceededBehavior: 'throw'`).
    */
@@ -1733,9 +1733,9 @@ export class AthenaQueryResultParser {
    * @throws {@link AthenaQueryResultParserInvalidMaxRowsError} When `maxRows` is invalid.
    * @throws {@link AthenaQueryResultParserMaxRowsExceededError} When data rows exceed `maxRows` with
    * `maxRowsExceededBehavior: 'throw'`.
-   * @throws {@link AthenaQueryResultParserUnparseableValueError} When `unparseableValueBehavior` is `'throw'` and a cell
+   * @throws {@link ./core/errors.AthenaQueryResultParserUnparseableValueError} When `unparseableValueBehavior` is `'throw'` and a cell
    * does not match its column type.
-   * @throws {@link AthenaQueryResultParserArgumentError} When `timeZone` or `dateValue` is unusable.
+   * @throws {@link ./core/errors.AthenaQueryResultParserArgumentError} When `timeZone` or `dateValue` is unusable.
    */
   parseResultSetTyped(
     resultSet: ResultSet | undefined,
@@ -1764,9 +1764,9 @@ export class AthenaQueryResultParser {
    * @throws {@link AthenaQueryResultParserInvalidMaxRowsError} When `maxRows` is invalid.
    * @throws {@link AthenaQueryResultParserMaxRowsExceededError} When data rows exceed `maxRows` with
    * `maxRowsExceededBehavior: 'throw'`.
-   * @throws {@link AthenaQueryResultParserUnparseableValueError} When `unparseableValueBehavior` is `'throw'` and a cell
+   * @throws {@link ./core/errors.AthenaQueryResultParserUnparseableValueError} When `unparseableValueBehavior` is `'throw'` and a cell
    * does not match its column type.
-   * @throws {@link AthenaQueryResultParserArgumentError} When `timeZone` or `dateValue` is unusable.
+   * @throws {@link ./core/errors.AthenaQueryResultParserArgumentError} When `timeZone` or `dateValue` is unusable.
    */
   parseResultSetTypedDetailed(
     resultSet: ResultSet | undefined,
@@ -1832,9 +1832,9 @@ export class AthenaQueryResultParser {
    * @throws {@link AthenaQueryResultParserInvalidMaxRowsError} When `maxRows` is invalid.
    * @throws {@link AthenaQueryResultParserMaxRowsExceededError} When data rows exceed `maxRows` with
    * `maxRowsExceededBehavior: 'throw'`.
-   * @throws {@link AthenaQueryResultParserUnparseableValueError} When `unparseableValueBehavior` is `'throw'` and a cell
+   * @throws {@link ./core/errors.AthenaQueryResultParserUnparseableValueError} When `unparseableValueBehavior` is `'throw'` and a cell
    * does not match its column type.
-   * @throws {@link AthenaQueryResultParserArgumentError} When `timeZone` or `dateValue` is unusable.
+   * @throws {@link ./core/errors.AthenaQueryResultParserArgumentError} When `timeZone` or `dateValue` is unusable.
    */
   *parseResultSetTypedIter(
     resultSet: ResultSet | undefined,
@@ -1868,7 +1868,7 @@ export class AthenaQueryResultParser {
    * @param rowParser - Function that transforms each {@link TypedParsedRow} into `T`, or `null` to skip.
    * @param options - Same options as {@link parseResultSetTyped}.
    * @returns Mapped values with skipped rows removed.
-   * @throws {@link AthenaQueryResultParserError} When underlying parsing throws (for example, duplicate column
+   * @throws {@link ./core/errors.AthenaQueryResultParserError} When underlying parsing throws (for example, duplicate column
    * names, column-count mismatch in `'throw'` mode, `unavailableResultBehavior:
    * 'throw'`, `maxRowsExceededBehavior: 'throw'`, or `unparseableValueBehavior: 'throw'`).
    */

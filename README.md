@@ -378,7 +378,7 @@ Passed to `new AthenaQueryResultParser({ ... })` or `AthenaQueryResultParser.cre
 
 ### `ParseResultSetOptions`
 
-Accepted by `parseResultSet`, `parseResultSetDetailed`, `parseResultSetIter`, `parseResultSetWith`, and the `*Once` helpers.
+Accepted by `parseResultSet`, `parseResultSetDetailed`, `parseResultSetIter`, `parseResultSetWith`, `parseQueryResultsIter`, and the `*Once` helpers.
 
 | Option | Default | Description |
 |--------|---------|-------------|
