@@ -54,6 +54,13 @@ export type TypedParsedRow = Record<string, AthenaTypedValue> & {
 export type RowParser<T> = (row: ParsedRow) => T | null;
 
 /**
+ * A custom row parser that converts a {@link TypedParsedRow} to `T`.
+ *
+ * Returning `null` means "skip this row".
+ */
+export type TypedRowParser<T> = (row: TypedParsedRow) => T | null;
+
+/**
  * Controls whether the first row should be skipped as a header row.
  *
  * - `'auto'`: skips only when the first row's cells match the headers
@@ -157,8 +164,10 @@ export type HeaderRowDetectionStrategy = 'exact' | 'safe';
  *
  * Inspect via {@link AthenaQueryResultParser.getLastHeaderRowDecision} after
  * {@link AthenaQueryResultParser.parseResultSet},
- * {@link AthenaQueryResultParser.parseResultSetDetailed}, or
- * {@link AthenaQueryResultParser.parseResultSetIter}.
+ * {@link AthenaQueryResultParser.parseResultSetDetailed},
+ * {@link AthenaQueryResultParser.parseResultSetIter}, or the typed methods
+ * ({@link AthenaQueryResultParser.parseResultSetTyped} and its Detailed, Iter,
+ * and With forms).
  *
  * When {@link ParseResultSetOptions.skipHeaderRow} is `'auto'`, this decision is
  * derived from {@link HeaderRowDetectionStrategy} and the incoming `ResultSet`.
@@ -194,10 +203,7 @@ type AutoHeaderRowDecision = Extract<HeaderRowDecision, { mode: 'auto' }>;
 type AutoHeaderRowReason = AutoHeaderRowDecision['reason'];
 
 /**
- * Why {@link AthenaQueryResultParser.parseResultSet},
- * {@link AthenaQueryResultParser.parseResultSetDetailed}, or
- * {@link AthenaQueryResultParser.parseResultSetIter} produced no rows without
- * processing row data.
+ * Why a `ResultSet` parse produced no rows without processing row data.
  *
  * Distinct from a genuine empty `Rows` array (headers available, zero data rows).
  *
@@ -292,8 +298,9 @@ export type ParseResultSetDetailedResult = {
  * Controls how an {@link AthenaQueryResultParser} instance reuses internal state
  * across parse calls.
  *
- * - `'paginate'` (default): retain headers and the header-row-dropped flag so
- *   consecutive pages of the **same** Athena query share state
+ * - `'paginate'` (default): retain headers, column `Type` / `Precision` / `Scale`,
+ *   and the header-row-dropped flag so consecutive pages of the **same** Athena
+ *   query share state
  * - `'fresh-each-parse'`: call {@link AthenaQueryResultParser.reset} before every
  *   parse, so each call is independent (safer when reusing one instance across
  *   different queries without remembering to reset)
@@ -405,13 +412,69 @@ export type ParseResultSetOptions = {
 };
 
 /**
+ * Options for parsing an Athena {@link ResultSet} into {@link TypedParsedRow} values.
+ *
+ * Accepted by {@link AthenaQueryResultParser.parseResultSetTyped},
+ * {@link AthenaQueryResultParser.parseResultSetTypedDetailed},
+ * {@link AthenaQueryResultParser.parseResultSetTypedIter},
+ * {@link AthenaQueryResultParser.parseResultSetTypedWith}, and the typed `*Once`
+ * helpers.
+ *
+ * Includes every {@link ParseResultSetOptions} field. The extra fields match
+ * {@link RowToTypedObjectOptions}.
+ */
+export type ParseResultSetTypedOptions = ParseResultSetOptions & {
+  /**
+   * How to handle values that cannot be converted based on the column type.
+   *
+   * Default: `'keep'`.
+   *
+   * @see UnparseableValueBehavior
+   */
+  unparseableValueBehavior?: UnparseableValueBehavior;
+  /**
+   * IANA time zone for a `timestamp` that has no zone suffix.
+   *
+   * Default: `'UTC'`. `timestamp with time zone` uses the suffix on the cell.
+   * An unusable name throws {@link AthenaQueryResultParserArgumentError}.
+   */
+  timeZone?: string;
+  /**
+   * How to return a `date` column.
+   *
+   * Default: `'string'` ({@link DEFAULT_DATE_VALUE}), the `YYYY-MM-DD` text.
+   * `'instant'` returns a UTC-midnight {@link Date}.
+   *
+   * @see DateValueKind
+   */
+  dateValue?: DateValueKind;
+};
+
+/**
+ * Result of {@link AthenaQueryResultParser.parseResultSetTypedDetailed}.
+ */
+export type ParseResultSetTypedDetailedResult = {
+  /**
+   * Typed rows keyed by header name (empty when parsing was unavailable,
+   * `Rows` contained no data rows after header skipping, or `maxRows` is `0`).
+   */
+  rows: TypedParsedRow[];
+  /**
+   * Details about unavailable input, header-row handling, row counts, and
+   * whether {@link ParseResultSetOptions.maxRows} truncated the output.
+   */
+  diagnostics: ParseResultSetDiagnostics;
+};
+
+/**
  * Parses Athena query results into header-based row objects.
  *
- * **Stateful by default:** instance methods retain headers and whether a header
- * row was already dropped so consecutive `GetQueryResults` pages of the **same**
- * query can be parsed safely. Call {@link reset} (or create a new instance)
- * before parsing a different query. Misusing one instance across queries without
- * reset can skip or keep header rows incorrectly.
+ * **Stateful by default:** instance methods retain headers, column `Type`,
+ * `Precision`, and `Scale`, and whether a header row was already dropped so
+ * consecutive `GetQueryResults` pages of the **same** query can be parsed safely.
+ * Call {@link reset} (or create a new instance) before parsing a different query.
+ * Misusing one instance across queries without reset can skip or keep header rows
+ * incorrectly, or apply the previous query's column types.
  *
  * Prefer the static `*Once` helpers for one-off parses, or construct with
  * `{ reusePolicy: 'fresh-each-parse' }` to isolate each parse automatically.
@@ -419,7 +482,8 @@ export type ParseResultSetOptions = {
  * Also handles metadata-driven headers, optional header-row skipping, duplicate
  * column-name resolution, configurable row/column-count mismatch behavior,
  * row limits for large result sets, streaming via
- * {@link AthenaQueryResultParser.parseResultSetIter}, and parse diagnostics via
+ * {@link AthenaQueryResultParser.parseResultSetIter}, typed rows via
+ * {@link AthenaQueryResultParser.parseResultSetTyped}, and parse diagnostics via
  * {@link AthenaQueryResultParser.parseResultSetDetailed}.
  */
 export class AthenaQueryResultParser {
@@ -676,6 +740,73 @@ export class AthenaQueryResultParser {
   }
 
   /**
+   * Stateless one-shot typed parse: returns rows without retaining parser state.
+   *
+   * Equivalent to `AthenaQueryResultParser.create().parseResultSetTyped(...)`.
+   *
+   * @param resultSet - Athena query result payload, or `undefined`.
+   * @param options - Same options as {@link parseResultSetTyped}.
+   * @returns Typed rows keyed by header name.
+   */
+  static parseResultSetTypedOnce(
+    resultSet: ResultSet | undefined,
+    options: ParseResultSetTypedOptions = {},
+  ): TypedParsedRow[] {
+    return AthenaQueryResultParser.create().parseResultSetTyped(resultSet, options);
+  }
+
+  /**
+   * Stateless one-shot typed parse with diagnostics.
+   *
+   * @param resultSet - Athena query result payload, or `undefined`.
+   * @param options - Same options as {@link parseResultSetTypedDetailed}.
+   * @returns Typed rows plus {@link ParseResultSetDiagnostics}.
+   */
+  static parseResultSetTypedDetailedOnce(
+    resultSet: ResultSet | undefined,
+    options: ParseResultSetTypedOptions = {},
+  ): ParseResultSetTypedDetailedResult {
+    return AthenaQueryResultParser.create().parseResultSetTypedDetailed(
+      resultSet,
+      options,
+    );
+  }
+
+  /**
+   * Stateless one-shot lazy typed parse.
+   *
+   * @param resultSet - Athena query result payload, or `undefined`.
+   * @param options - Same options as {@link parseResultSetTypedIter}.
+   * @yields Typed rows keyed by header name.
+   */
+  static *parseResultSetTypedIterOnce(
+    resultSet: ResultSet | undefined,
+    options: ParseResultSetTypedOptions = {},
+  ): Generator<TypedParsedRow, void, undefined> {
+    yield* AthenaQueryResultParser.create().parseResultSetTypedIter(resultSet, options);
+  }
+
+  /**
+   * Stateless one-shot typed parse with a custom row mapper.
+   *
+   * @param resultSet - Athena query result payload, or `undefined`.
+   * @param rowParser - Function that transforms each {@link TypedParsedRow} into `T`, or `null` to skip.
+   * @param options - Same options as {@link parseResultSetTypedWith}.
+   * @returns Mapped values with skipped rows removed.
+   */
+  static parseResultSetTypedWithOnce<T>(
+    resultSet: ResultSet | undefined,
+    rowParser: TypedRowParser<T>,
+    options: ParseResultSetTypedOptions = {},
+  ): T[] {
+    return AthenaQueryResultParser.create().parseResultSetTypedWith(
+      resultSet,
+      rowParser,
+      options,
+    );
+  }
+
+  /**
    * Returns the number of cells in `row.Data`, or `0` when `Data` is absent.
    *
    * @param row - A single Athena result row.
@@ -879,7 +1010,52 @@ export class AthenaQueryResultParser {
     return resolved;
   }
 
+  /**
+   * Copies `Name`, `Type`, `Precision`, and `Scale` so later pages can convert
+   * cells after Athena omits `ColumnInfo`.
+   *
+   * `Name` and `Type` stay on the object when metadata omitted them, because
+   * {@link ColumnInfo} requires those properties. The copy is independent of the
+   * caller's array. A scale of `0` is kept.
+   *
+   * @param columnInfo - Column metadata in header order.
+   * @returns Column metadata limited to the fields typed conversion reads.
+   */
+  private static columnInfoForReuse(columnInfo: ColumnInfo[]): ColumnInfo[] {
+    return columnInfo.map((column) => {
+      const stored: ColumnInfo = {
+        Name: column?.Name,
+        Type: column?.Type,
+      };
+      if (column?.Precision != null) {
+        stored.Precision = column.Precision;
+      }
+      if (column?.Scale != null) {
+        stored.Scale = column.Scale;
+      }
+      return stored;
+    });
+  }
+
+  /**
+   * Throws when the caller asked to fail on an unavailable `ResultSet`.
+   *
+   * @param reason - Why parsing could not start.
+   * @param options - Parsing options.
+   * @throws {@link AthenaQueryResultParserUnavailableResultError} When
+   * `unavailableResultBehavior` is `'throw'`.
+   */
+  private static rejectUnavailableResult(
+    reason: ParseResultSetUnavailableReason,
+    options: ParseResultSetOptions,
+  ): void {
+    if ((options.unavailableResultBehavior ?? 'silent') === 'throw') {
+      throw new AthenaQueryResultParserUnavailableResultError(reason);
+    }
+  }
+
   private headers: string[] | null = null;
+  private columnInfo: ColumnInfo[] | null = null;
   private headerRowDropped = false;
   private duplicateColumnNames: DuplicateColumnNameBehavior = 'throw';
   private lastHeaderRowDecision: HeaderRowDecision | null = null;
@@ -925,9 +1101,12 @@ export class AthenaQueryResultParser {
   /**
    * Initializes headers from column metadata.
    *
-   * This method is idempotent: headers are set only when not already initialized.
+   * This method is idempotent: headers and column metadata are set only when not
+   * already initialized. The stored metadata keeps `Type`, `Precision`, and `Scale`
+   * for {@link parseResultSetTyped} on later pages that omit `ColumnInfo`.
    * Also invoked indirectly by {@link parseResultSet},
-   * {@link parseResultSetDetailed}, and {@link parseResultSetIter}.
+   * {@link parseResultSetDetailed}, {@link parseResultSetIter}, and the typed
+   * parse methods.
    *
    * @param columnInfo - Column metadata from the Athena `ResultSet`.
    * @param options - Parser options (for example, duplicate column-name handling).
@@ -944,15 +1123,32 @@ export class AthenaQueryResultParser {
       this.headers = AthenaQueryResultParser.headersFromMeta(columnInfo, {
         duplicateColumnNames: behavior,
       });
+      this.columnInfo = AthenaQueryResultParser.columnInfoForReuse(columnInfo);
     }
+  }
+
+  /**
+   * Returns the column `Name`, `Type`, `Precision`, and `Scale` saved with the headers.
+   *
+   * `Name` and `Type` are `undefined` when the original metadata omitted them.
+   * Other `ColumnInfo` fields are dropped. The returned array is a copy.
+   *
+   * @returns Stored column metadata, or `null` until {@link initHeaders} or a
+   * parse method has initialized headers.
+   */
+  getColumnInfo(): ColumnInfo[] | null {
+    if (this.columnInfo == null) {
+      return null;
+    }
+
+    return AthenaQueryResultParser.columnInfoForReuse(this.columnInfo);
   }
 
   /**
    * Returns the current headers.
    *
-   * @returns Header names, or `null` until {@link initHeaders},
-   * {@link parseResultSet}, {@link parseResultSetDetailed}, or
-   * {@link parseResultSetIter} has initialized them.
+   * @returns Header names, or `null` until {@link initHeaders} or a parse method
+   * has initialized them.
    */
   getHeaders(): string[] | null {
     return this.headers;
@@ -962,10 +1158,9 @@ export class AthenaQueryResultParser {
    * Returns information about the most recent header-row decision.
    *
    * Useful when `skipHeaderRow` is `'auto'` and you need to know whether the
-   * first row was skipped (and why). Updated by successful
-   * {@link parseResultSet} / {@link parseResultSetDetailed} /
-   * {@link parseResultSetIter} calls; unavailable early exits (undefined
-   * `ResultSet` or missing headers) leave the previous value unchanged.
+   * first row was skipped (and why). Updated by successful string and typed
+   * parse calls; unavailable early exits (undefined `ResultSet` or missing
+   * headers) leave the previous value unchanged.
    *
    * @returns The last {@link HeaderRowDecision}, or `null` before any successful parse.
    */
@@ -1129,7 +1324,7 @@ export class AthenaQueryResultParser {
   /**
    * Prepares headers, header-row decision, and data-row bounds for parsing.
    *
-   * Shared by {@link parseResultSetDetailed} and {@link parseResultSetIter}.
+   * Shared by the string and typed parse methods.
    * Does not apply {@link ParseResultSetOptions.maxRows}; callers resolve the
    * emit limit separately.
    *
@@ -1418,7 +1613,218 @@ export class AthenaQueryResultParser {
   }
 
   /**
-   * Resets the parser state (headers, header-row-dropped flag, and last decision).
+   * Parses rows from an Athena {@link ResultSet} and converts cells from column metadata.
+   *
+   * Uses {@link rowToTypedObject}. `Type`, `Precision`, and `Scale` come from the
+   * first page stored on this instance, so a later page can omit `ColumnInfo`.
+   *
+   * Header skipping, {@link ParseResultSetOptions.maxRows}, and column-count
+   * mismatch follow {@link parseResultSet} for this page.
+   *
+   * @param resultSet - Athena query result payload, or `undefined`.
+   * @param options - Typed parse options.
+   * @returns Typed rows keyed by header name. Returns `[]` when `resultSet` is `undefined`
+   * or has no column metadata (and headers were not previously initialized).
+   * @throws {@link AthenaQueryResultParserDuplicateColumnNameError} When duplicate column names are detected and
+   * `duplicateColumnNames` is `'throw'` (default).
+   * @throws {@link AthenaQueryResultParserColumnCountMismatchError} When `columnCountMismatchBehavior` is `'throw'` and any row's
+   * `Data.length` does not match the header count.
+   * @throws {@link AthenaQueryResultParserUnavailableResultError} When `unavailableResultBehavior` is `'throw'` and the result
+   * cannot be parsed.
+   * @throws {@link AthenaQueryResultParserHeaderRowMismatchError} When `skipHeaderRow` is `true`, the first row does not look
+   * like a header, and `forcedSkipHeaderRowMismatchBehavior` is `'throw'`.
+   * @throws {@link AthenaQueryResultParserInvalidMaxRowsError} When `maxRows` is invalid.
+   * @throws {@link AthenaQueryResultParserMaxRowsExceededError} When data rows exceed `maxRows` with
+   * `maxRowsExceededBehavior: 'throw'`.
+   * @throws {@link AthenaQueryResultParserUnparseableValueError} When `unparseableValueBehavior` is `'throw'` and a cell
+   * does not match its column type.
+   * @throws {@link AthenaQueryResultParserArgumentError} When `timeZone` or `dateValue` is unusable.
+   */
+  parseResultSetTyped(
+    resultSet: ResultSet | undefined,
+    options: ParseResultSetTypedOptions = {},
+  ): TypedParsedRow[] {
+    return this.parseResultSetTypedDetailed(resultSet, options).rows;
+  }
+
+  /**
+   * Parses rows from an Athena {@link ResultSet} into typed values and returns diagnostics.
+   *
+   * Same conversion as {@link parseResultSetTyped}. Diagnostics match
+   * {@link parseResultSetDetailed}.
+   *
+   * @param resultSet - Athena query result payload, or `undefined`.
+   * @param options - Same options as {@link parseResultSetTyped}.
+   * @returns A {@link ParseResultSetTypedDetailedResult} with typed rows and diagnostics.
+   * @throws {@link AthenaQueryResultParserDuplicateColumnNameError} When duplicate column names are detected and
+   * `duplicateColumnNames` is `'throw'` (default).
+   * @throws {@link AthenaQueryResultParserColumnCountMismatchError} When `columnCountMismatchBehavior` is `'throw'` and any row's
+   * `Data.length` does not match the header count.
+   * @throws {@link AthenaQueryResultParserUnavailableResultError} When `unavailableResultBehavior` is `'throw'` and the result
+   * cannot be parsed.
+   * @throws {@link AthenaQueryResultParserHeaderRowMismatchError} When `skipHeaderRow` is `true`, the first row does not look
+   * like a header, and `forcedSkipHeaderRowMismatchBehavior` is `'throw'`.
+   * @throws {@link AthenaQueryResultParserInvalidMaxRowsError} When `maxRows` is invalid.
+   * @throws {@link AthenaQueryResultParserMaxRowsExceededError} When data rows exceed `maxRows` with
+   * `maxRowsExceededBehavior: 'throw'`.
+   * @throws {@link AthenaQueryResultParserUnparseableValueError} When `unparseableValueBehavior` is `'throw'` and a cell
+   * does not match its column type.
+   * @throws {@link AthenaQueryResultParserArgumentError} When `timeZone` or `dateValue` is unusable.
+   */
+  parseResultSetTypedDetailed(
+    resultSet: ResultSet | undefined,
+    options: ParseResultSetTypedOptions = {},
+  ): ParseResultSetTypedDetailedResult {
+    const prepared = this.prepareParseResultSet(resultSet, options);
+    if (prepared.status === 'unavailable') {
+      AthenaQueryResultParser.rejectUnavailableResult(prepared.reason, options);
+      return {
+        rows: [],
+        diagnostics: {
+          unavailableReason: prepared.reason,
+          headerRowDecision: null,
+          headers: this.headers,
+          rawRowCount: 0,
+          parsedRowCount: 0,
+          truncatedByMaxRows: false,
+        },
+      };
+    }
+
+    const { emitCount, truncatedByMaxRows } = AthenaQueryResultParser.resolveRowLimit(
+      prepared.dataRowCount,
+      options,
+    );
+    const columnInfo = this.columnInfo ?? [];
+    const rows: TypedParsedRow[] = [];
+    for (let offset = 0; offset < emitCount; offset += 1) {
+      rows.push(this.readTypedRow(prepared, columnInfo, offset, options));
+    }
+
+    return {
+      rows,
+      diagnostics: {
+        unavailableReason: null,
+        headerRowDecision: prepared.decision,
+        headers: prepared.headers,
+        rawRowCount: prepared.rawRows.length,
+        parsedRowCount: rows.length,
+        truncatedByMaxRows,
+      },
+    };
+  }
+
+  /**
+   * Lazily parses typed rows from an Athena {@link ResultSet}.
+   *
+   * Prefer this over {@link parseResultSetTyped} for large pages when you can
+   * process one row at a time. Conversion and limits match {@link parseResultSetTyped}.
+   *
+   * @param resultSet - Athena query result payload, or `undefined`.
+   * @param options - Same options as {@link parseResultSetTyped}.
+   * @yields Typed rows keyed by header name.
+   * @returns Nothing (`void`) when iteration completes or parsing is unavailable.
+   * @throws {@link AthenaQueryResultParserDuplicateColumnNameError} When duplicate column names are detected and
+   * `duplicateColumnNames` is `'throw'` (default).
+   * @throws {@link AthenaQueryResultParserColumnCountMismatchError} When `columnCountMismatchBehavior` is `'throw'` and any row's
+   * `Data.length` does not match the header count.
+   * @throws {@link AthenaQueryResultParserUnavailableResultError} When `unavailableResultBehavior` is `'throw'` and the result
+   * cannot be parsed.
+   * @throws {@link AthenaQueryResultParserHeaderRowMismatchError} When `skipHeaderRow` is `true`, the first row does not look
+   * like a header, and `forcedSkipHeaderRowMismatchBehavior` is `'throw'`.
+   * @throws {@link AthenaQueryResultParserInvalidMaxRowsError} When `maxRows` is invalid.
+   * @throws {@link AthenaQueryResultParserMaxRowsExceededError} When data rows exceed `maxRows` with
+   * `maxRowsExceededBehavior: 'throw'`.
+   * @throws {@link AthenaQueryResultParserUnparseableValueError} When `unparseableValueBehavior` is `'throw'` and a cell
+   * does not match its column type.
+   * @throws {@link AthenaQueryResultParserArgumentError} When `timeZone` or `dateValue` is unusable.
+   */
+  *parseResultSetTypedIter(
+    resultSet: ResultSet | undefined,
+    options: ParseResultSetTypedOptions = {},
+  ): Generator<TypedParsedRow, void, undefined> {
+    const prepared = this.prepareParseResultSet(resultSet, options);
+    if (prepared.status === 'unavailable') {
+      AthenaQueryResultParser.rejectUnavailableResult(prepared.reason, options);
+      return;
+    }
+
+    const { emitCount } = AthenaQueryResultParser.resolveRowLimit(
+      prepared.dataRowCount,
+      options,
+    );
+    const columnInfo = this.columnInfo ?? [];
+    for (let offset = 0; offset < emitCount; offset += 1) {
+      yield this.readTypedRow(prepared, columnInfo, offset, options);
+    }
+  }
+
+  /**
+   * Parses a {@link ResultSet} into typed rows and maps each row through a custom parser.
+   *
+   * Any `null` results returned from `rowParser` are filtered out.
+   *
+   * Uses {@link parseResultSetTypedIter} internally so a full intermediate
+   * `TypedParsedRow[]` is not required.
+   *
+   * @param resultSet - Athena query result payload, or `undefined`.
+   * @param rowParser - Function that transforms each {@link TypedParsedRow} into `T`, or `null` to skip.
+   * @param options - Same options as {@link parseResultSetTyped}.
+   * @returns Mapped values with skipped rows removed.
+   * @throws {@link AthenaQueryResultParserError} When underlying parsing throws (for example, duplicate column
+   * names, column-count mismatch in `'throw'` mode, `unavailableResultBehavior:
+   * 'throw'`, `maxRowsExceededBehavior: 'throw'`, or `unparseableValueBehavior: 'throw'`).
+   */
+  parseResultSetTypedWith<T>(
+    resultSet: ResultSet | undefined,
+    rowParser: TypedRowParser<T>,
+    options: ParseResultSetTypedOptions = {},
+  ): T[] {
+    const results: T[] = [];
+    for (const row of this.parseResultSetTypedIter(resultSet, options)) {
+      const parsed = rowParser(row);
+      if (parsed !== null) {
+        results.push(parsed);
+      }
+    }
+    return results;
+  }
+
+  /**
+   * Converts one data row with the column metadata stored for this query.
+   *
+   * @param prepared - Ready parse context for the current page.
+   * @param columnInfo - `Type`, `Precision`, and `Scale` in header order.
+   * @param offset - Zero-based index among data rows after header skipping.
+   * @param options - Typed parse options.
+   * @returns The typed row.
+   */
+  private readTypedRow(
+    prepared: {
+      rawRows: Row[];
+      dataStartIndex: number;
+      headers: string[];
+    },
+    columnInfo: ColumnInfo[],
+    offset: number,
+    options: ParseResultSetTypedOptions,
+  ): TypedParsedRow {
+    return AthenaQueryResultParser.rowToTypedObject(
+      prepared.rawRows[prepared.dataStartIndex + offset],
+      prepared.headers,
+      columnInfo,
+      {
+        columnCountMismatchBehavior: options.columnCountMismatchBehavior ?? 'silent',
+        rowIndex: offset,
+        unparseableValueBehavior: options.unparseableValueBehavior,
+        timeZone: options.timeZone,
+        dateValue: options.dateValue,
+      },
+    );
+  }
+
+  /**
+   * Resets the parser state (headers, column metadata, header-row-dropped flag, and last decision).
    *
    * **Required** before reusing a `'paginate'` instance for a **different**
    * Athena query. Not needed between pages of the same query (that is what
@@ -1430,6 +1836,7 @@ export class AthenaQueryResultParser {
    */
   reset(): void {
     this.headers = null;
+    this.columnInfo = null;
     this.headerRowDropped = false;
     this.lastHeaderRowDecision = null;
   }
@@ -1446,6 +1853,10 @@ export class AthenaQueryResultParser {
  * - {@link parseResultSetDetailedOnce} — stateless one-shot parse with diagnostics
  * - {@link parseResultSetIterOnce} — stateless one-shot lazy parse
  * - {@link parseResultSetWithOnce} — stateless one-shot parse with a row mapper
+ * - {@link parseResultSetTypedOnce} — stateless one-shot typed parse
+ * - {@link parseResultSetTypedDetailedOnce} — stateless one-shot typed parse with diagnostics
+ * - {@link parseResultSetTypedIterOnce} — stateless one-shot lazy typed parse
+ * - {@link parseResultSetTypedWithOnce} — stateless one-shot typed parse with a row mapper
  */
 export const {
   headersFromMeta,
@@ -1456,4 +1867,8 @@ export const {
   parseResultSetDetailedOnce,
   parseResultSetIterOnce,
   parseResultSetWithOnce,
+  parseResultSetTypedOnce,
+  parseResultSetTypedDetailedOnce,
+  parseResultSetTypedIterOnce,
+  parseResultSetTypedWithOnce,
 } = AthenaQueryResultParser;

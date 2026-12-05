@@ -19,7 +19,8 @@ A TypeScript library that parses [Amazon Athena](https://aws.amazon.com/athena/)
 - **Streaming**: `parseResultSetIter()` yields rows lazily without allocating a full `ParsedRow[]`.
 - **Row limits**: `maxRows` / `maxRowsExceededBehavior` cap or reject oversized pages.
 - **Stateless one-shot APIs**: `parseResultSetOnce` and related `*Once` helpers for single `ResultSet` parses.
-- **Stateful pagination**: Instance parsers retain headers / header-row-dropped state across pages of one query; use `reset()`, `reusePolicy: 'fresh-each-parse'`, or `*Once` to avoid cross-query misuse.
+- **Stateful pagination**: Instance parsers retain headers, column `Type` / `Precision` / `Scale`, and header-row-dropped state across pages of one query; use `reset()`, `reusePolicy: 'fresh-each-parse'`, or `*Once` to avoid cross-query misuse.
+- **Typed ResultSet parsing**: `parseResultSetTyped()`, `parseResultSetTypedDetailed()`, `parseResultSetTypedIter()`, and `parseResultSetTypedWith()` convert each cell from the stored column metadata. `*Once` helpers parse one `ResultSet` without retaining that state.
 - **Custom row parsing**: `parseResultSetWith<T>()` transforms each row; rows that return `null` are filtered out.
 - **Value conversion helpers**: `toNumber`, `toBoolean`, and `toDate` for `string | null` values.
 - **Type-aware row conversion**: `rowToTypedObject` converts cells from `ColumnInfo` (`Type`, and `Precision` / `Scale` for decimals and temporal types). `bigint`, `decimal`, and `time` stay strings. `date` stays `YYYY-MM-DD` text. `real`, `float`, and `double` become numbers, including `Infinity`, `-Infinity`, and `NaN`. A `timestamp` becomes a `Date` when its precision fits in milliseconds, and keeps finer text as written. A zone suffix is applied even when the column type omits `with time zone`.
@@ -83,7 +84,7 @@ Use an instance when consecutive `GetQueryResults` pages share headers and shoul
 ```typescript
 const parser = AthenaQueryResultParser.create();
 parser.parseResultSet(page1);
-parser.parseResultSet(page2); // keeps headers / headerRowDropped
+parser.parseResultSet(page2); // keeps headers, column metadata, and headerRowDropped
 
 if (parser.hasActiveQueryState()) {
   parser.reset(); // required before a different query
@@ -102,6 +103,43 @@ const parser = new AthenaQueryResultParser({ reusePolicy: 'fresh-each-parse' });
 | One `ResultSet` | `parseResultSetOnce` (or other `*Once` helpers) |
 | Multiple pages of one query | `create()` / `new AthenaQueryResultParser()`, then `reset()` before another query |
 | Reuse one instance across queries without `reset` | `{ reusePolicy: 'fresh-each-parse' }` |
+
+### Typed rows from a ResultSet
+
+`parseResultSetTyped` uses the same header and `maxRows` rules as `parseResultSet`, then converts each cell with `rowToTypedObject`. The instance keeps `Type`, `Precision`, and `Scale` from the first page that has `ColumnInfo`. A later page can omit metadata and still convert.
+
+```typescript
+import { AthenaQueryResultParser } from 'athena-query-result-parser';
+
+const parser = AthenaQueryResultParser.create();
+
+const firstPage = {
+  ResultSetMetadata: {
+    ColumnInfo: [
+      { Name: 'id', Type: 'integer' },
+      { Name: 'amount', Type: 'decimal', Precision: 10, Scale: 2 },
+    ],
+  },
+  Rows: [
+    { Data: [{ VarCharValue: 'id' }, { VarCharValue: 'amount' }] },
+    { Data: [{ VarCharValue: '1' }, { VarCharValue: '1.50' }] },
+  ],
+};
+
+const secondPage = {
+  Rows: [
+    { Data: [{ VarCharValue: '2' }, { VarCharValue: '3.50' }] },
+  ],
+};
+
+parser.parseResultSetTyped(firstPage);
+// [{ id: 1, amount: '1.50' }]
+
+parser.parseResultSetTyped(secondPage);
+// [{ id: 2, amount: '3.50' }]
+```
+
+`maxRows` still applies to the current page. A fraction longer than the stored `Scale` follows `unparseableValueBehavior` (default `'keep'`).
 
 ### Safer auto header skipping
 
@@ -278,6 +316,10 @@ import {
   parseResultSetDetailedOnce,
   parseResultSetIterOnce,
   parseResultSetWithOnce,
+  parseResultSetTypedOnce,
+  parseResultSetTypedDetailedOnce,
+  parseResultSetTypedIterOnce,
+  parseResultSetTypedWithOnce,
   EXTRA_COLUMNS_KEY,
   toNumber,
   toBoolean,
@@ -291,6 +333,7 @@ const objStrict = rowToObject(row, headers, {
   columnCountMismatchBehavior: 'throw',
 });
 const typed = rowToTypedObject(row, headers, columnInfo);
+const typedRows = parseResultSetTypedOnce(resultSet);
 const isHeader = isHeaderRow(row, headers);            // boolean
 ```
 
@@ -302,7 +345,7 @@ Passed to `new AthenaQueryResultParser({ ... })` or `AthenaQueryResultParser.cre
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `reusePolicy` | `'paginate'` | `ParserReusePolicy`. `'paginate'` keeps headers and the header-row-dropped flag across pages of one query. `'fresh-each-parse'` calls `reset()` before every parse. |
+| `reusePolicy` | `'paginate'` | `ParserReusePolicy`. `'paginate'` keeps headers, column `Type` / `Precision` / `Scale`, and the header-row-dropped flag across pages of one query. `'fresh-each-parse'` calls `reset()` before every parse. |
 
 ### `ParseResultSetOptions`
 
@@ -319,6 +362,16 @@ Accepted by `parseResultSet`, `parseResultSetDetailed`, `parseResultSetIter`, `p
 | `unavailableResultBehavior` | `'silent'` | `UnavailableResultBehavior`. When `ResultSet` is `undefined` or headers cannot be determined. `'silent'` returns `[]` or yields nothing. `'throw'` throws `AthenaQueryResultParserUnavailableResultError`. Does not apply when headers exist and `Rows` is empty. |
 | `maxRows` | omitted | Non-negative integer cap on data rows after header skipping. Omit for no limit. Invalid values throw `AthenaQueryResultParserInvalidMaxRowsError`. |
 | `maxRowsExceededBehavior` | `'truncate'` | `MaxRowsExceededBehavior`. `'truncate'` returns or yields the first `maxRows` rows. `'throw'` throws `AthenaQueryResultParserMaxRowsExceededError` before producing rows. Ignored when `maxRows` is omitted. |
+
+### `ParseResultSetTypedOptions`
+
+Accepted by `parseResultSetTyped`, `parseResultSetTypedDetailed`, `parseResultSetTypedIter`, `parseResultSetTypedWith`, and the typed `*Once` helpers. Includes every `ParseResultSetOptions` field. The extra fields match `RowToTypedObjectOptions`.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `unparseableValueBehavior` | `'keep'` | `UnparseableValueBehavior`. `'keep'` returns the original string. `'null'` returns `null`. `'throw'` throws `AthenaQueryResultParserUnparseableValueError`. |
+| `timeZone` | `'UTC'` | IANA time zone for a `timestamp` without a zone suffix. `timestamp with time zone` uses the suffix. An unusable name throws `AthenaQueryResultParserArgumentError`. |
+| `dateValue` | `'string'` | `DateValueKind`. `'string'` returns `date` as `YYYY-MM-DD`. `'instant'` returns a UTC-midnight `Date`. |
 
 ### Row helpers
 
