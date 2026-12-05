@@ -395,6 +395,16 @@ Accepted by `parseResultSet`, `parseResultSetDetailed`, `parseResultSetIter`, `p
 | `maxRows` | omitted | Non-negative integer cap on data rows after header skipping. Omit for no limit. Invalid values throw `AthenaQueryResultParserInvalidMaxRowsError`. Page parsers apply it to one `ResultSet`. `parseQueryResultsIter` counts it across pages and does not request another page after the cap is reached. |
 | `maxRowsExceededBehavior` | `'truncate'` | `MaxRowsExceededBehavior`. `'truncate'` returns or yields the first `maxRows` rows. `'throw'` throws `AthenaQueryResultParserMaxRowsExceededError` before producing rows. Ignored when `maxRows` is omitted. |
 
+### `ParseQueryResultsInput`
+
+Second argument of `parseQueryResultsIter` and `parseQueryResultsIterOnce`. `NextToken` stays with the iterator. Pass `ParseResultSetOptions` as the third argument.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `QueryExecutionId` | required | Athena query execution to read. |
+| `MaxResults` | omitted | Maximum rows Athena returns in one `GetQueryResults` response. |
+| `QueryResultType` | omitted | `QueryResultType` from `@aws-sdk/client-athena`. `DATA_ROWS` or `DATA_MANIFEST`. Omit to leave the field unset. |
+
 ### `ParseResultSetTypedOptions`
 
 Accepted by `parseResultSetTyped`, `parseResultSetTypedDetailed`, `parseResultSetTypedIter`, `parseResultSetTypedWith`, and the typed `*Once` helpers. Includes every `ParseResultSetOptions` field. The extra fields match `RowToTypedObjectOptions`.

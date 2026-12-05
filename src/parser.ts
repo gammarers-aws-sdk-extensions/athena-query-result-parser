@@ -864,7 +864,7 @@ export class AthenaQueryResultParser {
    * Equivalent to `AthenaQueryResultParser.create().parseQueryResultsIter(...)`.
    *
    * @param client - Athena client that can send {@link GetQueryResultsCommand}.
-   * @param input - Query execution id and optional page size.
+   * @param input - Query execution id, optional page size, and optional {@link QueryResultType}.
    * @param options - Same options as {@link parseQueryResultsIter}.
    * @yields Parsed rows keyed by header name.
    */
@@ -1938,7 +1938,7 @@ export class AthenaQueryResultParser {
    * before the first page and kept until the iteration finishes.
    *
    * @param client - Athena client that can send {@link GetQueryResultsCommand}.
-   * @param input - Query execution id and optional page size.
+   * @param input - Query execution id, optional page size, and optional {@link QueryResultType}.
    * @param options - Parse options. `maxRows` applies across pages.
    * @yields Parsed rows keyed by header name.
    * @throws {@link AthenaQueryResultParserInvalidMaxRowsError} When `maxRows` is invalid.
