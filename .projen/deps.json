@@ -2,7 +2,7 @@
   "dependencies": [
     {
       "name": "@gammarers/projen-projects",
-      "version": "^0.6.3",
+      "version": "^0.8.3",
       "type": "build"
     },
     {
@@ -85,7 +85,7 @@
     },
     {
       "name": "athena-query-result-value-converter",
-      "version": "^0.2.0",
+      "version": "^0.3.0",
       "type": "runtime"
     }
   ],

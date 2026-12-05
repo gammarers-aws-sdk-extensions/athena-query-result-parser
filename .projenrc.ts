@@ -13,10 +13,10 @@ const project = new ProjenTypeScriptProject({
   ],
   deps: [
     '@aws-sdk/client-athena@^3.983.0',
-    'athena-query-result-value-converter@^0.2.0',
+    'athena-query-result-value-converter@^0.3.0',
   ],
   devDeps: [
-    '@gammarers/projen-projects@^0.6.3',
+    '@gammarers/projen-projects@^0.8.3',
   ],
   releaseToNpm: true,
   npmTrustedPublishing: true,

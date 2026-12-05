@@ -31,6 +31,22 @@ const TYPE_DOUBLE = 'double';
 const TIMESTAMP_TYPE_PREFIX = 'timestamp';
 
 /**
+ * Athena `json`, including `CAST(... AS JSON)`. Header detection treats it as
+ * always parseable. Cell conversion still parses the text.
+ */
+const JSON_TYPE = 'json';
+
+/**
+ * Types whose cells stay text. Safe header detection does not treat them as evidence.
+ */
+const STRING_LIKE_TYPE = Object.freeze({
+  STRING: 'string',
+  VARCHAR: 'varchar',
+  CHAR: 'char',
+  VARBINARY: 'varbinary',
+} as const);
+
+/**
  * Athena prints these with Java's `Double` formatting. `Number('infinity')` is `NaN`, so the
  * spelling stays case-sensitive.
  */
@@ -67,12 +83,13 @@ const isApproximateNumericType = (type: string): boolean => APPROXIMATE_NUMERIC_
 const isTimestampType = (type: string): boolean => type.startsWith(TIMESTAMP_TYPE_PREFIX);
 
 /**
- * Safely converts a string value to a finite number.
+ * Converts a string value to a number.
  *
- * Returns `null` when the value is `null`, empty/whitespace, or not a finite number.
+ * Returns `null` when the value is `null`, empty/whitespace, or not a number.
+ * `Infinity`, `-Infinity`, and `NaN` are numbers. `+Infinity` is not.
  *
  * @param value - Raw Athena cell value.
- * @returns A finite number, or `null` when conversion is not possible.
+ * @returns The number, or `null` when conversion is not possible.
  */
 export const toNumber = AthenaQueryResultValueConverter.toNumber;
 
@@ -130,9 +147,10 @@ export const toDate = (value: string | null, options?: ToDateOptions): Date | nu
 };
 
 /**
- * Converts Athena's non-finite double text.
+ * Converts Athena non-finite text the value converter rejected.
  *
- * The value converter rejects these as unparseable. `Number` can represent them.
+ * The converter accepts `Infinity`, `-Infinity`, and `NaN`. `+Infinity` still
+ * reaches this path: `Number('+Infinity')` is `Infinity`, and a finite check drops it.
  *
  * @param value - Raw cell text.
  * @param normalizedType - Lowercased Athena column type.
@@ -194,22 +212,44 @@ const applyUnparseableValue = (
  * @param type - Raw Athena column type from metadata.
  * @returns `true` for string/varchar/char/varbinary-like types.
  */
-export const isStringLikeType = AthenaQueryResultValueConverter.isStringLikeType;
+export const isStringLikeType = (type: string | undefined): boolean => {
+  const normalized = normalizeType(type);
+  return normalized === STRING_LIKE_TYPE.STRING
+    || normalized.startsWith(STRING_LIKE_TYPE.VARCHAR)
+    || normalized.startsWith(STRING_LIKE_TYPE.CHAR)
+    || normalized.startsWith(STRING_LIKE_TYPE.VARBINARY);
+};
 
 /**
  * Returns whether a string value matches the Athena literal for the column type.
  *
  * Date and time checks use the same literals as {@link convertTypedValue}.
- * Non-finite doubles and timestamps {@link toDate} can read count as well.
+ * `+Infinity` and timestamps {@link toDate} can read count as well.
+ * `json` stays parseable for header detection even when the text is not JSON.
+ * Cell conversion still parses `json`.
  *
  * @param value - Cell value from a row.
  * @param type - Athena column type for that cell.
  * @returns `true` when `value` is acceptable for `type`.
  */
 export const isParseableAsType = (value: string, type: string | undefined): boolean => {
-  if (AthenaQueryResultValueConverter.isParseableAsType(value, type)) return true;
-
   const normalized = normalizeType(type);
+  if (normalized === JSON_TYPE) return true;
+
+  try {
+    AthenaQueryResultValueConverter.convert(value, 'column', {
+      Name: undefined,
+      Type: type,
+    }, {
+      unparseableValueBehavior: 'throw',
+    });
+    return true;
+  } catch (error) {
+    if (!(error instanceof AthenaQueryResultValueConverterUnparseableValueError)) {
+      throw error;
+    }
+  }
+
   if (toNonFiniteNumber(value, normalized) != null) return true;
 
   return toTimestampDate(value, normalized, undefined) != null;
@@ -244,15 +284,15 @@ export type ConvertTypedValueOptions = {
 /**
  * Converts a raw Athena cell using column metadata.
  *
- * Numeric, boolean, and temporal literals are interpreted by
+ * Numeric, boolean, temporal, and `json` literals are interpreted by
  * `athena-query-result-value-converter`. `bigint` and `decimal` stay strings.
  * `time` stays text. A `timestamp` whose precision does not fit in a {@link Date}
  * stays text, including its zone suffix. `date` follows `dateValue`.
+ * `json` is parsed. `array`, `map`, `row`, and `struct` stay the original display string.
  *
  * When the converter rejects a cell, this parser still converts values it can
- * represent: `Infinity`, `-Infinity`, and `NaN` on `real` / `float` / `double`,
- * and a timestamp {@link toDate} can read (for example a zone suffix on a
- * zone-less `timestamp`).
+ * represent: `+Infinity` on `real` / `float` / `double`, and a timestamp
+ * {@link toDate} can read (for example a zone suffix on a zone-less `timestamp`).
  *
  * @param value - Raw `VarCharValue` (or `null` when missing).
  * @param columnName - Header name used when conversion fails.

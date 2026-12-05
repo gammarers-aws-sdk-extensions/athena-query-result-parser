@@ -34,12 +34,18 @@ export {
   parseResultSetDetailedOnce,
   parseResultSetIterOnce,
   parseResultSetWithOnce,
+  parseResultSetTypedOnce,
+  parseResultSetTypedDetailedOnce,
+  parseResultSetTypedIterOnce,
+  parseResultSetTypedWithOnce,
+  parseQueryResultsIterOnce,
 } from './parser';
 
 export type {
   ParsedRow,
   TypedParsedRow,
   RowParser,
+  TypedRowParser,
   SkipHeaderRowOption,
   ForcedSkipHeaderRowMismatchBehavior,
   DuplicateColumnNameBehavior,
@@ -53,7 +59,11 @@ export type {
   MaxRowsExceededBehavior,
   ParseResultSetDiagnostics,
   ParseResultSetDetailedResult,
+  ParseResultSetTypedDetailedResult,
+  ParseResultSetTypedOptions,
   ParserReusePolicy,
   AthenaQueryResultParserOptions,
   ParseResultSetOptions,
+  AthenaGetQueryResultsClient,
+  ParseQueryResultsInput,
 } from './parser';
