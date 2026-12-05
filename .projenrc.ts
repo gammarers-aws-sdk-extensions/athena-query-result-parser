@@ -16,7 +16,7 @@ const project = new ProjenTypeScriptProject({
     'athena-query-result-value-converter@^0.3.0',
   ],
   devDeps: [
-    '@gammarers/projen-projects@^0.6.3',
+    '@gammarers/projen-projects@^0.8.3',
   ],
   releaseToNpm: true,
   npmTrustedPublishing: true,
