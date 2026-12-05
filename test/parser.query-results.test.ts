@@ -14,17 +14,22 @@ import {
   type ParsedRow,
 } from '../src';
 
+const METADATA_PRESENT = 'present';
+const METADATA_ABSENT = 'absent';
+
+type ResultSetMetadataPresence = typeof METADATA_PRESENT | typeof METADATA_ABSENT;
+
 const makeResultSet = (
   columnNames: string[],
   rows: string[][],
-  includeMetadata = true,
+  metadata: ResultSetMetadataPresence = METADATA_PRESENT,
 ): ResultSet => {
   const result: ResultSet = {
     Rows: rows.map((values) => ({
       Data: values.map((value) => ({ VarCharValue: value })),
     })),
   };
-  if (!includeMetadata) {
+  if (metadata === METADATA_ABSENT) {
     return result;
   }
   return {
@@ -80,7 +85,7 @@ describe('parseQueryResultsIter', () => {
   const secondPage = makeResultSet(
     ['id', 'name'],
     [['id', 'name']],
-    false,
+    METADATA_ABSENT,
   );
 
   it('should accept an AthenaClient', () => {
@@ -132,11 +137,11 @@ describe('parseQueryResultsIter', () => {
         nextToken: 'page-2',
       },
       {
-        resultSet: makeResultSet(['id'], [['3'], ['4']], false),
+        resultSet: makeResultSet(['id'], [['3'], ['4']], METADATA_ABSENT),
         nextToken: 'page-3',
       },
       {
-        resultSet: makeResultSet(['id'], [['5']], false),
+        resultSet: makeResultSet(['id'], [['5']], METADATA_ABSENT),
       },
     ]);
 
@@ -156,7 +161,7 @@ describe('parseQueryResultsIter', () => {
         nextToken: 'page-2',
       },
       {
-        resultSet: makeResultSet(['id'], [['3']], false),
+        resultSet: makeResultSet(['id'], [['3']], METADATA_ABSENT),
       },
     ]);
 
@@ -176,7 +181,7 @@ describe('parseQueryResultsIter', () => {
         nextToken: 'page-2',
       },
       {
-        resultSet: makeResultSet(['id'], [['2'], ['3']], false),
+        resultSet: makeResultSet(['id'], [['2'], ['3']], METADATA_ABSENT),
         nextToken: 'page-3',
       },
     ]);
@@ -260,7 +265,7 @@ describe('parseQueryResultsIter', () => {
         nextToken: 'page-2',
       },
       {
-        resultSet: makeResultSet(['id'], [['2']], false),
+        resultSet: makeResultSet(['id'], [['2']], METADATA_ABSENT),
       },
     ]);
 
