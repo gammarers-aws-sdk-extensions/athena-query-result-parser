@@ -20,6 +20,7 @@ A TypeScript library that parses [Amazon Athena](https://aws.amazon.com/athena/)
 - **Row limits**: `maxRows` / `maxRowsExceededBehavior` cap or reject oversized pages.
 - **Stateless one-shot APIs**: `parseResultSetOnce` and related `*Once` helpers for single `ResultSet` parses.
 - **Stateful pagination**: Instance parsers retain headers, column `Type` / `Precision` / `Scale`, and header-row-dropped state across pages of one query; use `reset()`, `reusePolicy: 'fresh-each-parse'`, or `*Once` to avoid cross-query misuse.
+- **Query result pages**: `parseQueryResultsIter()` calls `GetQueryResults`, judges the header row on the first page, and applies `maxRows` across pages.
 - **Typed ResultSet parsing**: `parseResultSetTyped()`, `parseResultSetTypedDetailed()`, `parseResultSetTypedIter()`, and `parseResultSetTypedWith()` convert each cell from the stored column metadata. `*Once` helpers parse one `ResultSet` without retaining that state.
 - **Custom row parsing**: `parseResultSetWith<T>()` transforms each row; rows that return `null` are filtered out.
 - **Value conversion helpers**: `toNumber`, `toBoolean`, and `toDate` for `string | null` values.
@@ -102,7 +103,35 @@ const parser = new AthenaQueryResultParser({ reusePolicy: 'fresh-each-parse' });
 |----------|-----------------|
 | One `ResultSet` | `parseResultSetOnce` (or other `*Once` helpers) |
 | Multiple pages of one query | `create()` / `new AthenaQueryResultParser()`, then `reset()` before another query |
+| Every `GetQueryResults` page of one execution | `parseQueryResultsIter` (or `parseQueryResultsIterOnce`) |
 | Reuse one instance across queries without `reset` | `{ reusePolicy: 'fresh-each-parse' }` |
+
+### Read GetQueryResults pages
+
+`parseQueryResultsIter` sends `GetQueryResults` until Athena omits `NextToken`. The header row is judged on the first page. A later page keeps its first row even when the cells equal the column names. `maxRows` counts data rows across pages. The default `'truncate'` stops once that many rows have been yielded and does not request another page. `'throw'` throws `AthenaQueryResultParserMaxRowsExceededError` before yielding the page that crosses the limit. Rows from earlier pages are already yielded, and `actual` is the data-row count through that page.
+
+Call `reset()` before using the same `'paginate'` instance for a different query execution.
+
+```typescript
+import { AthenaClient } from '@aws-sdk/client-athena';
+import { AthenaQueryResultParser } from 'athena-query-result-parser';
+
+const client = new AthenaClient({});
+const parser = AthenaQueryResultParser.create();
+
+for await (const row of parser.parseQueryResultsIter(client, {
+  QueryExecutionId: 'query-id',
+  MaxResults: 1000,
+})) {
+  // row is a ParsedRow
+}
+
+for await (const row of parser.parseQueryResultsIter(client, {
+  QueryExecutionId: 'query-id',
+}, { maxRows: 10 })) {
+  // stops after 10 data rows
+}
+```
 
 ### Typed rows from a ResultSet
 
@@ -360,7 +389,7 @@ Accepted by `parseResultSet`, `parseResultSetDetailed`, `parseResultSetIter`, `p
 | `headerRowDetectionStrategy` | `'exact'` | `HeaderRowDetectionStrategy`. Used when `skipHeaderRow` is `'auto'`. `'exact'` skips on an exact header match. `'safe'` also requires type evidence that the row is unlikely to be data. |
 | `columnCountMismatchBehavior` | `'silent'` | `ColumnCountMismatchBehavior`. `'silent'` pads missing cells with `null` and drops surplus cells. `'throw'` throws `AthenaQueryResultParserColumnCountMismatchError`. `'warn'` logs `console.warn` and uses the `'silent'` mapping. `'extra'` stores surplus cells under `__extra`. |
 | `unavailableResultBehavior` | `'silent'` | `UnavailableResultBehavior`. When `ResultSet` is `undefined` or headers cannot be determined. `'silent'` returns `[]` or yields nothing. `'throw'` throws `AthenaQueryResultParserUnavailableResultError`. Does not apply when headers exist and `Rows` is empty. |
-| `maxRows` | omitted | Non-negative integer cap on data rows after header skipping. Omit for no limit. Invalid values throw `AthenaQueryResultParserInvalidMaxRowsError`. |
+| `maxRows` | omitted | Non-negative integer cap on data rows after header skipping. Omit for no limit. Invalid values throw `AthenaQueryResultParserInvalidMaxRowsError`. Page parsers apply it to one `ResultSet`. `parseQueryResultsIter` counts it across pages and does not request another page after the cap is reached. |
 | `maxRowsExceededBehavior` | `'truncate'` | `MaxRowsExceededBehavior`. `'truncate'` returns or yields the first `maxRows` rows. `'throw'` throws `AthenaQueryResultParserMaxRowsExceededError` before producing rows. Ignored when `maxRows` is omitted. |
 
 ### `ParseResultSetTypedOptions`

@@ -38,6 +38,7 @@ export {
   parseResultSetTypedDetailedOnce,
   parseResultSetTypedIterOnce,
   parseResultSetTypedWithOnce,
+  parseQueryResultsIterOnce,
 } from './parser';
 
 export type {
@@ -63,4 +64,6 @@ export type {
   ParserReusePolicy,
   AthenaQueryResultParserOptions,
   ParseResultSetOptions,
+  AthenaGetQueryResultsClient,
+  ParseQueryResultsInput,
 } from './parser';

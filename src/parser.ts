@@ -1,4 +1,11 @@
-import type { Row, ColumnInfo, ResultSet } from '@aws-sdk/client-athena';
+import {
+  GetQueryResultsCommand,
+  type ColumnInfo,
+  type GetQueryResultsCommandOutput,
+  type QueryResultType,
+  type ResultSet,
+  type Row,
+} from '@aws-sdk/client-athena';
 import {
   AthenaQueryResultParserColumnCountMismatchError,
   AthenaQueryResultParserDuplicateColumnNameError,
@@ -7,6 +14,11 @@ import {
   AthenaQueryResultParserMaxRowsExceededError,
   AthenaQueryResultParserUnavailableResultError,
 } from './core/errors';
+import {
+  hasNextQueryResultPage,
+  hasReachedMaxRows,
+  pageExceedsMaxRows,
+} from './core/query-result-page';
 import {
   convertTypedValue,
   DEFAULT_DATE_VALUE,
@@ -330,7 +342,8 @@ export type AthenaQueryResultParserOptions = {
  * Accepted by {@link AthenaQueryResultParser.parseResultSet},
  * {@link AthenaQueryResultParser.parseResultSetDetailed},
  * {@link AthenaQueryResultParser.parseResultSetIter},
- * {@link AthenaQueryResultParser.parseResultSetWith}, and the static `*Once`
+ * {@link AthenaQueryResultParser.parseResultSetWith},
+ * {@link AthenaQueryResultParser.parseQueryResultsIter}, and the static `*Once`
  * helpers.
  */
 export type ParseResultSetOptions = {
@@ -395,6 +408,8 @@ export type ParseResultSetOptions = {
    *
    * Counts rows after header-row skipping. Omit for no limit.
    * When set, must be a non-negative integer.
+   * Page parsers apply the limit inside one `ResultSet`.
+   * {@link AthenaQueryResultParser.parseQueryResultsIter} counts it across pages.
    *
    * @see ParseResultSetOptions.maxRowsExceededBehavior
    */
@@ -409,6 +424,38 @@ export type ParseResultSetOptions = {
    * @see MaxRowsExceededBehavior
    */
   maxRowsExceededBehavior?: MaxRowsExceededBehavior;
+};
+
+/**
+ * Athena client that can send {@link GetQueryResultsCommand}.
+ *
+ * A constructed `AthenaClient` satisfies this type.
+ */
+export type AthenaGetQueryResultsClient = {
+  /**
+   * Sends one {@link GetQueryResultsCommand}.
+   */
+  send(command: GetQueryResultsCommand): Promise<GetQueryResultsCommandOutput>;
+};
+
+/**
+ * Input for {@link AthenaQueryResultParser.parseQueryResultsIter}.
+ *
+ * `NextToken` is owned by the iterator. Pass `MaxResults` to set the Athena page size.
+ */
+export type ParseQueryResultsInput = {
+  /**
+   * Athena query execution whose results are read.
+   */
+  QueryExecutionId: string;
+  /**
+   * Maximum rows Athena returns in one `GetQueryResults` response.
+   */
+  MaxResults?: number;
+  /**
+   * Which Athena result representation to read.
+   */
+  QueryResultType?: QueryResultType;
 };
 
 /**
@@ -482,7 +529,8 @@ export type ParseResultSetTypedDetailedResult = {
  * Also handles metadata-driven headers, optional header-row skipping, duplicate
  * column-name resolution, configurable row/column-count mismatch behavior,
  * row limits for large result sets, streaming via
- * {@link AthenaQueryResultParser.parseResultSetIter}, typed rows via
+ * {@link AthenaQueryResultParser.parseResultSetIter}, `GetQueryResults` pages via
+ * {@link AthenaQueryResultParser.parseQueryResultsIter}, typed rows via
  * {@link AthenaQueryResultParser.parseResultSetTyped}, and parse diagnostics via
  * {@link AthenaQueryResultParser.parseResultSetDetailed}.
  */
@@ -807,6 +855,24 @@ export class AthenaQueryResultParser {
   }
 
   /**
+   * Reads every `GetQueryResults` page for one execution without retaining parser state.
+   *
+   * Equivalent to `AthenaQueryResultParser.create().parseQueryResultsIter(...)`.
+   *
+   * @param client - Athena client that can send {@link GetQueryResultsCommand}.
+   * @param input - Query execution id and optional page size.
+   * @param options - Same options as {@link parseQueryResultsIter}.
+   * @yields Parsed rows keyed by header name.
+   */
+  static async *parseQueryResultsIterOnce(
+    client: AthenaGetQueryResultsClient,
+    input: ParseQueryResultsInput,
+    options: ParseResultSetOptions = {},
+  ): AsyncGenerator<ParsedRow, void, undefined> {
+    yield* AthenaQueryResultParser.create().parseQueryResultsIter(client, input, options);
+  }
+
+  /**
    * Returns the number of cells in `row.Data`, or `0` when `Data` is absent.
    *
    * @param row - A single Athena result row.
@@ -1054,12 +1120,42 @@ export class AthenaQueryResultParser {
     }
   }
 
+  /**
+   * Copies parse options for one page of {@link parseQueryResultsIter}.
+   *
+   * The page parser must not apply `maxRows`; the iterator counts that across pages.
+   * Pages after the first keep every row, including one that matches the column names.
+   *
+   * @param options - Caller options.
+   * @param pageIndex - Zero-based page index.
+   * @returns Options for {@link parseResultSetIter}.
+   */
+  private static queryResultPageOptions(
+    options: ParseResultSetOptions,
+    pageIndex: number,
+  ): ParseResultSetOptions {
+    const withoutLimit: ParseResultSetOptions = {
+      ...options,
+      maxRows: undefined,
+      maxRowsExceededBehavior: undefined,
+    };
+    if (pageIndex === 0) {
+      return withoutLimit;
+    }
+    return {
+      ...withoutLimit,
+      skipHeaderRow: false,
+      skipFirstRow: false,
+    };
+  }
+
   private headers: string[] | null = null;
   private columnInfo: ColumnInfo[] | null = null;
   private headerRowDropped = false;
   private duplicateColumnNames: DuplicateColumnNameBehavior = 'throw';
   private lastHeaderRowDecision: HeaderRowDecision | null = null;
   private readonly reusePolicy: ParserReusePolicy;
+  private holdQueryState = false;
 
   /**
    * Creates a new parser instance with empty internal state.
@@ -1329,7 +1425,8 @@ export class AthenaQueryResultParser {
    * emit limit separately.
    *
    * When {@link ParserReusePolicy} is `'fresh-each-parse'`, clears prior state
-   * via {@link reset} before preparing.
+   * via {@link reset} before preparing. {@link parseQueryResultsIter} holds that
+   * reset so later pages of the same execution keep the headers from page one.
    *
    * @param resultSet - Athena query result payload, or `undefined`.
    * @param options - Parsing options.
@@ -1353,7 +1450,7 @@ export class AthenaQueryResultParser {
       dataRowCount: number;
       decision: HeaderRowDecision;
     } {
-    if (this.reusePolicy === 'fresh-each-parse') {
+    if (this.reusePolicy === 'fresh-each-parse' && !this.holdQueryState) {
       this.reset();
     }
 
@@ -1824,6 +1921,116 @@ export class AthenaQueryResultParser {
   }
 
   /**
+   * Reads `GetQueryResults` pages for one execution and yields parsed rows.
+   *
+   * The header row is judged on the first page only. Later pages keep a first row
+   * even when its cells equal the column names. `maxRows` counts data rows across
+   * pages. `'truncate'` stops without requesting another page. `'throw'` throws
+   * {@link AthenaQueryResultParserMaxRowsExceededError} before yielding the page
+   * that crosses the limit. Rows from earlier pages have already been yielded.
+   * `actual` is the data-row count through the page that crossed the limit.
+   *
+   * When {@link ParserReusePolicy} is `'fresh-each-parse'`, state is cleared once
+   * before the first page and kept until the iteration finishes.
+   *
+   * @param client - Athena client that can send {@link GetQueryResultsCommand}.
+   * @param input - Query execution id and optional page size.
+   * @param options - Parse options. `maxRows` applies across pages.
+   * @yields Parsed rows keyed by header name.
+   * @throws {@link AthenaQueryResultParserInvalidMaxRowsError} When `maxRows` is invalid.
+   * @throws {@link AthenaQueryResultParserMaxRowsExceededError} When the cumulative data-row count exceeds `maxRows`
+   * with `maxRowsExceededBehavior: 'throw'`.
+   * @throws {@link AthenaQueryResultParserDuplicateColumnNameError} When duplicate column names are detected and
+   * `duplicateColumnNames` is `'throw'` (default).
+   * @throws {@link AthenaQueryResultParserColumnCountMismatchError} When `columnCountMismatchBehavior` is `'throw'` and any row's
+   * `Data.length` does not match the header count.
+   * @throws {@link AthenaQueryResultParserUnavailableResultError} When `unavailableResultBehavior` is `'throw'` and a page
+   * cannot be parsed.
+   * @throws {@link AthenaQueryResultParserHeaderRowMismatchError} When `skipHeaderRow` is `true` on the first page, the first row
+   * does not look like a header, and `forcedSkipHeaderRowMismatchBehavior` is `'throw'`.
+   */
+  async *parseQueryResultsIter(
+    client: AthenaGetQueryResultsClient,
+    input: ParseQueryResultsInput,
+    options: ParseResultSetOptions = {},
+  ): AsyncGenerator<ParsedRow, void, undefined> {
+    AthenaQueryResultParser.assertValidMaxRows(options.maxRows);
+    if (this.reusePolicy === 'fresh-each-parse') {
+      this.reset();
+    }
+    this.holdQueryState = true;
+    try {
+      let nextToken: string | undefined;
+      let emitted = 0;
+      let pageIndex = 0;
+      do {
+        const page = await client.send(new GetQueryResultsCommand({
+          QueryExecutionId: input.QueryExecutionId,
+          NextToken: nextToken,
+          MaxResults: input.MaxResults,
+          QueryResultType: input.QueryResultType,
+        }));
+        const pageEmitted = yield* this.collectQueryResultPage(
+          page.ResultSet,
+          options,
+          pageIndex,
+          emitted,
+        );
+        emitted += pageEmitted;
+        if (hasReachedMaxRows(emitted, options.maxRows)) {
+          return;
+        }
+        nextToken = page.NextToken;
+        pageIndex += 1;
+      } while (hasNextQueryResultPage(nextToken));
+    } finally {
+      this.holdQueryState = false;
+    }
+  }
+
+  /**
+   * Yields one `GetQueryResults` page, applying the cumulative row limit.
+   *
+   * @param resultSet - Page payload from Athena.
+   * @param options - Caller options. `maxRows` is applied here, not inside the page parser.
+   * @param pageIndex - Zero-based page index. Only page 0 judges a header row.
+   * @param emitted - Data rows already yielded from earlier pages.
+   * @returns The number of rows yielded from this page.
+   * @throws {@link AthenaQueryResultParserMaxRowsExceededError} When this page crosses `maxRows`
+   * and `maxRowsExceededBehavior` is `'throw'`.
+   */
+  private *collectQueryResultPage(
+    resultSet: ResultSet | undefined,
+    options: ParseResultSetOptions,
+    pageIndex: number,
+    emitted: number,
+  ): Generator<ParsedRow, number, undefined> {
+    const pageOptions = AthenaQueryResultParser.queryResultPageOptions(options, pageIndex);
+    const maxRows = options.maxRows;
+    const exceededBehavior = options.maxRowsExceededBehavior ?? 'truncate';
+    if (maxRows != null && exceededBehavior === 'throw') {
+      const pageRows = [...this.parseResultSetIter(resultSet, pageOptions)];
+      if (pageExceedsMaxRows(emitted, pageRows.length, maxRows)) {
+        throw new AthenaQueryResultParserMaxRowsExceededError(emitted + pageRows.length, maxRows);
+      }
+      for (const row of pageRows) {
+        yield row;
+      }
+      return pageRows.length;
+    }
+
+    let pageEmitted = 0;
+    for (const row of this.parseResultSetIter(resultSet, pageOptions)) {
+      if (hasReachedMaxRows(emitted + pageEmitted, maxRows)) {
+        return pageEmitted;
+      }
+      yield row;
+      pageEmitted += 1;
+    }
+    return pageEmitted;
+  }
+
+  /**
    * Resets the parser state (headers, column metadata, header-row-dropped flag, and last decision).
    *
    * **Required** before reusing a `'paginate'` instance for a **different**
@@ -1857,6 +2064,7 @@ export class AthenaQueryResultParser {
  * - {@link parseResultSetTypedDetailedOnce} — stateless one-shot typed parse with diagnostics
  * - {@link parseResultSetTypedIterOnce} — stateless one-shot lazy typed parse
  * - {@link parseResultSetTypedWithOnce} — stateless one-shot typed parse with a row mapper
+ * - {@link parseQueryResultsIterOnce} — stateless read of every `GetQueryResults` page
  */
 export const {
   headersFromMeta,
@@ -1871,4 +2079,5 @@ export const {
   parseResultSetTypedDetailedOnce,
   parseResultSetTypedIterOnce,
   parseResultSetTypedWithOnce,
+  parseQueryResultsIterOnce,
 } = AthenaQueryResultParser;
