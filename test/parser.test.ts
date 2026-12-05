@@ -200,6 +200,14 @@ describe('value conversion utilities', () => {
     expect(toNumber('-10')).toBe(-10);
   });
 
+  it('toNumber should accept Athena Infinity and NaN spellings', () => {
+    expect(toNumber('Infinity')).toBe(Number.POSITIVE_INFINITY);
+    expect(toNumber('-Infinity')).toBe(Number.NEGATIVE_INFINITY);
+    expect(Object.is(toNumber('NaN'), Number.NaN)).toBe(true);
+    expect(toNumber('+Infinity')).toBeNull();
+    expect(toNumber('infinity')).toBeNull();
+  });
+
   it('toBoolean should return null for null/empty/unrecognized values', () => {
     expect(toBoolean(null)).toBeNull();
     expect(toBoolean('')).toBeNull();
@@ -563,6 +571,42 @@ describe('rowToTypedObject', () => {
     ).toThrow(
       'Unparseable value for column "n" (integer): "not-a-number"',
     );
+  });
+
+  it('should parse a json cell', () => {
+    const row = makeRow(['{"a":1}', '[1,true,null]', 'null']);
+    const columnInfo = makeColumnInfoWithTypes([
+      { name: 'obj', type: 'json' },
+      { name: 'list', type: 'json' },
+      { name: 'empty', type: 'json' },
+    ]);
+    expect(rowToTypedObject(row, ['obj', 'list', 'empty'], columnInfo)).toEqual({
+      obj: { a: 1 },
+      list: [1, true, null],
+      empty: null,
+    });
+  });
+
+  it('should keep json text that is not JSON', () => {
+    const row = makeRow(['{']);
+    const columnInfo = makeColumnInfoWithTypes([{ name: 'payload', type: 'json' }]);
+    expect(rowToTypedObject(row, ['payload'], columnInfo)).toEqual({ payload: '{' });
+  });
+
+  it('should keep array, map, row, and struct display text', () => {
+    const row = makeRow(['[1]', '{k=1}', '{name=Ada}', '{name=Ada}']);
+    const columnInfo = makeColumnInfoWithTypes([
+      { name: 'items', type: 'array(integer)' },
+      { name: 'attrs', type: 'map(varchar,integer)' },
+      { name: 'person', type: 'row(name varchar)' },
+      { name: 'legacy', type: 'struct<name:varchar>' },
+    ]);
+    expect(rowToTypedObject(row, ['items', 'attrs', 'person', 'legacy'], columnInfo)).toEqual({
+      items: '[1]',
+      attrs: '{k=1}',
+      person: '{name=Ada}',
+      legacy: '{name=Ada}',
+    });
   });
 
   it.each([
@@ -992,6 +1036,24 @@ describe('instance', () => {
     });
   });
 
+  it('should not skip a +Infinity double that matches its header', () => {
+    const parser = new AthenaQueryResultParser();
+    const resultSet = makeResultSetWithTypes(
+      [{ name: '+Infinity', type: 'double' }],
+      [
+        ['+Infinity'],
+        ['1.5'],
+      ],
+    );
+    const rows = parser.parseResultSet(resultSet, {
+      skipHeaderRow: 'auto',
+      headerRowDetectionStrategy: 'safe',
+    });
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toEqual({ '+Infinity': '+Infinity' });
+    expect(parser.getLastHeaderRowDecision()?.reason).toBe('safe:no-type-evidence');
+  });
+
   it('should not skip a non-finite double that matches its header', () => {
     const parser = new AthenaQueryResultParser();
     const resultSet = makeResultSetWithTypes(
@@ -1034,6 +1096,74 @@ describe('instance', () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toEqual({ [literal]: literal });
     expect(parser.getLastHeaderRowDecision()?.skipped).toBe(false);
+  });
+
+  it('should not skip in safe strategy when a json column name is not JSON', () => {
+    const parser = new AthenaQueryResultParser();
+    const resultSet = makeResultSetWithTypes(
+      [{ name: 'payload', type: 'json' }],
+      [
+        ['payload'],
+        ['{"a":1}'],
+      ],
+    );
+    const rows = parser.parseResultSet(resultSet, {
+      skipHeaderRow: 'auto',
+      headerRowDetectionStrategy: 'safe',
+    });
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toEqual({ payload: 'payload' });
+    expect(parser.getLastHeaderRowDecision()).toEqual({
+      mode: 'auto',
+      skipped: false,
+      strategy: 'safe',
+      reason: 'safe:no-type-evidence',
+    });
+  });
+
+  it('should not skip in safe strategy when every column is string-like', () => {
+    const parser = new AthenaQueryResultParser();
+    const resultSet = makeResultSetWithTypes(
+      [
+        { name: 'label', type: 'string' },
+        { name: 'code', type: 'char(2)' },
+        { name: 'blob', type: 'varbinary' },
+      ],
+      [
+        ['label', 'code', 'blob'],
+        ['Ada', 'ab', '00'],
+      ],
+    );
+    const rows = parser.parseResultSet(resultSet, {
+      skipHeaderRow: 'auto',
+      headerRowDetectionStrategy: 'safe',
+    });
+    expect(rows).toHaveLength(2);
+    expect(parser.getLastHeaderRowDecision()?.reason).toBe('safe:no-type-evidence');
+  });
+
+  it('should rethrow an unexpected converter failure during safe header detection', () => {
+    const unexpected = new Error('converter failed');
+    const convert = jest.spyOn(AthenaQueryResultValueConverter, 'convert').mockImplementation(() => {
+      throw unexpected;
+    });
+    const parser = new AthenaQueryResultParser();
+    const resultSet = makeResultSetWithTypes(
+      [{ name: 'id', type: 'bigint' }],
+      [
+        ['id'],
+        ['1'],
+      ],
+    );
+
+    try {
+      expect(() => parser.parseResultSet(resultSet, {
+        skipHeaderRow: 'auto',
+        headerRowDetectionStrategy: 'safe',
+      })).toThrow(unexpected);
+    } finally {
+      convert.mockRestore();
+    }
   });
 
   it('should not skip in safe strategy when complex column types are always parseable', () => {

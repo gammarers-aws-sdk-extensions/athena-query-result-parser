@@ -618,7 +618,8 @@ export class AthenaQueryResultParser {
    *   would round values above `Number.MAX_SAFE_INTEGER`
    * - `decimal` → trimmed decimal text, including trailing fractional zeros.
    *   Digit limits use `Precision` and `Scale`, or `decimal(p,s)` on `Type`
-   * - `real`, `float`, and `double` → `number`, including `Infinity`, `-Infinity`, and `NaN`
+   * - `real`, `float`, and `double` → `number`, including `Infinity`, `-Infinity`,
+   *   `+Infinity`, and `NaN`
    * - `boolean` → `boolean`
    * - `date` → `YYYY-MM-DD` text by default (`dateValue: 'instant'` returns a UTC-midnight {@link Date})
    * - `timestamp`, `timestamp(p)`, and `timestamp with time zone` → {@link Date} when the
@@ -627,7 +628,10 @@ export class AthenaQueryResultParser {
    *   the value converter rejects is still a {@link Date} when `toDate` can read it.
    *   Precision above milliseconds stays the original text
    * - `time` and `time(p)` → the time text. A time has no date, so it is not a {@link Date}
-   * - other/complex types → `string`
+   * - `json` → a JSON value. JSON `null` is `null`. Text that is not JSON follows
+   *   the unparseable-value behavior
+   * - `array`, `map`, `row`, and `struct` → the original display string
+   * - other types → `string`
    *
    * Timestamp text is an Athena literal (`YYYY-MM-DD HH:mm:ss.SSS`, optional zone suffix),
    * not a value for `Date.parse`. When a value cannot be parsed for its type, it is kept

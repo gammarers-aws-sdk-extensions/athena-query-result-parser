@@ -24,7 +24,7 @@ A TypeScript library that parses [Amazon Athena](https://aws.amazon.com/athena/)
 - **Typed ResultSet parsing**: `parseResultSetTyped()`, `parseResultSetTypedDetailed()`, `parseResultSetTypedIter()`, and `parseResultSetTypedWith()` convert each cell from the stored column metadata. `*Once` helpers parse one `ResultSet` without retaining that state.
 - **Custom row parsing**: `parseResultSetWith<T>()` transforms each row; rows that return `null` are filtered out.
 - **Value conversion helpers**: `toNumber`, `toBoolean`, and `toDate` for `string | null` values.
-- **Type-aware row conversion**: `rowToTypedObject` converts cells from `ColumnInfo` (`Type`, and `Precision` / `Scale` for decimals and temporal types). `bigint`, `decimal`, and `time` stay strings. `date` stays `YYYY-MM-DD` text. `real`, `float`, and `double` become numbers, including `Infinity`, `-Infinity`, and `NaN`. A `timestamp` becomes a `Date` when its precision fits in milliseconds, and keeps finer text as written. A zone suffix is applied even when the column type omits `with time zone`.
+- **Type-aware row conversion**: `rowToTypedObject` converts cells from `ColumnInfo` (`Type`, and `Precision` / `Scale` for decimals and temporal types). `bigint`, `decimal`, and `time` stay strings. `date` stays `YYYY-MM-DD` text. `real`, `float`, and `double` become numbers, including `Infinity`, `-Infinity`, `+Infinity`, and `NaN`. `json` is parsed. `array`, `map`, `row`, and `struct` stay the original display string. A `timestamp` becomes a `Date` when its precision fits in milliseconds, and keeps finer text as written. A zone suffix is applied even when the column type omits `with time zone`.
 - **Static helpers**: `headersFromMeta`, `rowToObject`, `isHeaderRow`, and the `*Once` helpers are exported for use without managing instance lifecycle.
 
 ## Installation
@@ -289,6 +289,8 @@ const b = toBoolean(row.is_active);   // boolean | null
 const d = toDate('2026-01-01 00:00:00.000'); // Date → 2026-01-01T00:00:00.000Z
 ```
 
+`toNumber` returns `null` for empty text and for text that is not a number. `Infinity`, `-Infinity`, and `NaN` are numbers. `+Infinity` returns `null`.
+
 `toDate(value, options)` takes `ToDateOptions`. It accepts an Athena timestamp literal or `YYYY-MM-DD`. A zone suffix on the timestamp wins. A timestamp without a suffix uses `timeZone` (default `UTC`). An unusable name throws `AthenaQueryResultParserArgumentError`. ISO `T` / `Z` text returns `null`.
 
 ### Type-aware row conversion (ColumnInfo.Type based)
@@ -301,7 +303,8 @@ const typed = rowToTypedObject(row, headers, columnInfo);
 // integer / tinyint / smallint → number
 // bigint → string (exact decimal text, including values above Number.MAX_SAFE_INTEGER)
 // decimal → string (trailing scale kept; Precision and Scale come from ColumnInfo)
-// double / float / real → number, including Infinity, -Infinity, and NaN; boolean → boolean
+// double / float / real → number, including Infinity, -Infinity, +Infinity, and NaN; boolean → boolean
+// json → parsed JSON; array / map / row / struct stay the original display string
 // date → 'YYYY-MM-DD'
 // timestamp / timestamp(p) / timestamp with time zone → Date when precision is milliseconds or coarser
 // a zone suffix on a zone-less timestamp is still a Date
@@ -414,7 +417,7 @@ Accepted by `parseResultSetTyped`, `parseResultSetTypedDetailed`, `parseResultSe
 | `timeZone` | `'UTC'` | IANA time zone for a `timestamp` without a zone suffix. `timestamp with time zone` uses the suffix. An unusable name throws `AthenaQueryResultParserArgumentError`. Applies to `rowToTypedObject` and `toDate`. |
 | `dateValue` | `'string'` | `DateValueKind`. `'string'` returns `date` as `YYYY-MM-DD`. `'instant'` returns a UTC-midnight `Date`. Applies to `rowToTypedObject`. |
 
-`tinyint`, `smallint`, `int`, and `integer` become `number` when the cell is a base-10 integer inside that type's range. `bigint` stays a string when it fits in signed 64 bits. `decimal` stays a string, including trailing fractional zeros. Digit limits for `decimal` use `ColumnInfo.Precision` and `ColumnInfo.Scale`, or `decimal(p,s)` on `Type` when those fields are absent. `real`, `float`, and `double` become `number`.
+`tinyint`, `smallint`, `int`, and `integer` become `number` when the cell is a base-10 integer inside that type's range. `bigint` stays a string when it fits in signed 64 bits. `decimal` stays a string, including trailing fractional zeros. Digit limits for `decimal` use `ColumnInfo.Precision` and `ColumnInfo.Scale`, or `decimal(p,s)` on `Type` when those fields are absent. `real`, `float`, and `double` become `number`. `json` is parsed. `array`, `map`, `row`, and `struct` stay the original display string.
 
 `timestamp`, `timestamp(p)`, and the `with time zone` forms accept Athena literals such as `2026-01-01 00:00:00.000` and `2026-01-01 00:00:00.000 America/Los_Angeles`. Precision comes from `ColumnInfo.Precision`, then `(p)`, then 3. Precision above 3 stays the original text, including the zone suffix, so fractional digits are not cut down to milliseconds. `time` and `time(p)` stay text. `date` accepts `YYYY-MM-DD` only.
 
